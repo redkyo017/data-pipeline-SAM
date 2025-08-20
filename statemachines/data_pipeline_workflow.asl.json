@@ -1,0 +1,69 @@
+{
+  "Comment": "A Step Functions workflow to process a CSV file from S3 using a Distributed Map.",
+  "StartAt": "ProcessCsvFile",
+  "States": {
+    "ProcessCsvFile": {
+      "Type": "Map",
+      "ItemReader": {
+        "Resource": "arn:aws:states:::s3:getObject",
+        "ReaderConfig": {
+          "InputType": "CSV",
+          "CSVHeaderLocation": "FIRST_ROW"
+        },
+        "Parameters": {
+          "Bucket.$": "$.bucket",
+          "Key.$": "$.key"
+        }
+      },
+      "ItemBatcher": {
+        "MaxItemsPerBatch": 100,
+        "BatchInput": {
+          "SomeKey.$": "$"
+        }
+      },
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "DISTRIBUTED",
+          "ExecutionType": "STANDARD"
+        },
+        "StartAt": "ProcessBatch",
+        "States": {
+          "ProcessBatch": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "OutputPath": "$.Payload",
+            "Parameters": {
+              "FunctionName": "${ProcessBatchFunctionArn}",
+              "Payload": {
+                "Items.$": "$$.Map.Item.Value"
+              }
+            },
+            "Next": "WriteBatch"
+          },
+          "WriteBatch": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::lambda:invoke",
+            "OutputPath": "$.Payload",
+            "Parameters": {
+              "FunctionName": "${WriteBatchFunctionArn}",
+              "Payload.$": "$"
+            },
+            "End": true
+          }
+        }
+      },
+      "ResultPath": "$.map_output",
+      "Next": "MergeFiles"
+    },
+    "MergeFiles": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${MergeFilesFunctionArn}",
+        "Payload.$": "$.map_output"
+      },
+      "ResultPath": "$.final_output",
+      "End": true
+    }
+  }
+}

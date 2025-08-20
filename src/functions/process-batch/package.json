@@ -1,0 +1,8 @@
+{
+  "name": "process-batch",
+  "version": "1.0.0",
+  "description": "Processes a batch of records, adding a new column.",
+  "main": "app.js",
+  "author": "",
+  "license": "ISC"
+}

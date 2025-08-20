@@ -1,0 +1,11 @@
+{
+  "name": "write-batch",
+  "version": "1.0.0",
+  "description": "Writes a batch of records to a temporary CSV in S3.",
+  "main": "app.js",
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "fast-csv": "^4.3.6"
+  }
+}

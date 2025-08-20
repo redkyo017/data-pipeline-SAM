@@ -1,0 +1,138 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Data pipeline to process a CSV file from S3 using Step Functions Distributed Map.
+
+Parameters:
+  S3BucketName:
+    Type: String
+    Description: "The name of the S3 bucket for input, temporary, and output files."
+    Default: "gemini-data-pipeline-bucket"
+
+Globals:
+  Function:
+    Timeout: 60
+    Runtime: nodejs18.x
+    MemorySize: 512
+
+Resources:
+  # --- S3 Bucket ---
+  DataPipelineBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref S3BucketName
+
+  # --- Lambda Functions ---
+  ProcessBatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/functions/process-batch/
+      Handler: app.handler
+      Policies:
+        - AWSLambdaBasicExecutionRole
+
+  WriteBatchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/functions/write-batch/
+      Handler: app.handler
+      Environment:
+        Variables:
+          TEMP_S3_BUCKET: !Ref DataPipelineBucket
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - S3WritePolicy:
+            BucketName: !Ref S3BucketName
+
+  MergeFilesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/functions/merge-files/
+      Handler: app.handler
+      Timeout: 300 # Allow more time for merging potentially large files
+      Environment:
+        Variables:
+          OUTPUT_S3_BUCKET: !Ref DataPipelineBucket
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - S3CrudPolicy:
+            BucketName: !Ref S3BucketName
+
+  # --- Step Function ---
+  DataPipelineStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: CsvDataPipelineWorkflow
+      DefinitionUri: statemachines/data_pipeline_workflow.asl.json
+      DefinitionSubstitutions:
+        ProcessBatchFunctionArn: !GetAtt ProcessBatchFunction.Arn
+        WriteBatchFunctionArn: !GetAtt WriteBatchFunction.Arn
+        MergeFilesFunctionArn: !GetAtt MergeFilesFunction.Arn
+      Policies:
+        - AWSLambdaRole
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !Ref DataPipelineStateMachine
+        - S3ReadPolicy:
+            BucketName: !Ref S3BucketName
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ProcessBatchFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref WriteBatchFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref MergeFilesFunction
+
+  # --- API Gateway Trigger ---
+  ApiGateway:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefinitionBody:
+        openapi: 3.0.1
+        info:
+          title: !Ref AWS::StackName
+        paths:
+          /execute:
+            post:
+              responses:
+                "200":
+                  content:
+                    application/json: {}
+              x-amazon-apigateway-integration:
+                type: "aws_proxy"
+                integration_subtype: "StepFunctions-StartSyncExecution"
+                credentials:
+                  Fn::GetAtt: [ApiGatewayRole, Arn]
+                request_parameters:
+                  Input: "$request.body"
+                  StateMachineArn: !Ref DataPipelineStateMachine
+                payload_format_version: "1.0"
+                connection_type: "INTERNET"
+
+  ApiGatewayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: "Allow"
+            Principal:
+              Service: "apigateway.amazonaws.com"
+            Action: "sts:AssumeRole"
+      Policies:
+        - PolicyName: "ApiGatewayStepFunctionsPolicy"
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: "Allow"
+                Action: "states:StartSyncExecution"
+                Resource: !Ref DataPipelineStateMachine
+
+Outputs:
+  ApiEndpoint:
+    Description: "API Gateway endpoint URL"
+    Value: !Sub "https://${ApiGateway}.execute-api.${AWS::Region}.amazonaws.com/execute"
+  StateMachineArn:
+    Description: "Data Pipeline State Machine ARN"
+    Value: !Ref DataPipelineStateMachine
+  S3Bucket:
+    Description: "S3 bucket for the pipeline"
+    Value: !Ref DataPipelineBucket
